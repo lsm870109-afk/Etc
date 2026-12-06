@@ -1,0 +1,8 @@
+TTF_FONTNAME	REALFONT_FILENAME	REALFONT_POINTSIZE
+EA05_Body	Body12			18
+EA05_Title	Body12			18
+IngamCN		Body12			17
+HelvComp	Body12			18
+HelvComp	Body12			20
+HelvMdCn	Body12			17
+HelvMdCn	Body12			20
