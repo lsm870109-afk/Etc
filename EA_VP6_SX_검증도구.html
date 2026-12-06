@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EA VP6 + SX 병합 검증 도구</title>
+<style>
+:root{color-scheme:dark;--bg:#11151b;--panel:#1b222c;--line:#344050;--text:#e8edf4;--muted:#9ba9ba;--accent:#70b7ff;--ok:#69d39a;--warn:#f2c46d;--bad:#ff8585}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Malgun Gothic",sans-serif}
+main{max-width:1100px;margin:28px auto;padding:0 18px}h1{font-size:25px;margin:0 0 8px}h2{font-size:18px;margin:0 0 12px}.sub,.hint{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
+.files{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.file{border:1px dashed #526176;border-radius:9px;padding:13px}.file label{display:block;font-weight:700;margin-bottom:8px}.file input{width:100%;font-size:13px}
+button{background:#2679c9;color:white;border:0;border-radius:8px;padding:11px 18px;font-weight:700;cursor:pointer;margin-top:14px}button:disabled{opacity:.45;cursor:not-allowed}
+.status{padding:12px;border-radius:8px;background:#222d3a;margin-top:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}.metric{padding:12px;border:1px solid var(--line);border-radius:8px}.metric b{display:block;font-size:22px}.metric span{color:var(--muted);font-size:13px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}code{color:#b9d8ff;overflow-wrap:anywhere}.scroll{overflow:auto}
+details{margin-top:12px}summary{cursor:pointer;color:var(--accent)}.foot{font-size:12px;color:var(--muted);margin:20px 0}
+</style>
+</head>
+<body><main>
+<h1>EA VP6 + SX 병합 검증 도구</h1>
+<p class="sub">원본 VP6, SX 병합 VP6, openning.dat를 브라우저 안에서 비교해. 파일은 업로드되지 않고 이 페이지에서만 읽어.</p>
+<div class="panel">
+<h2>1. 검사할 파일 선택</h2>
+<div class="files">
+<div class="file"><label for="original">원본 영상 VP6</label><input id="original" type="file" accept=".vp6,.dat,.bin"></div>
+<div class="file"><label for="merged">SX 병합 VP6</label><input id="merged" type="file" accept=".vp6,.dat,.bin"></div>
+<div class="file"><label for="audio">SX 오디오 openning.dat</label><input id="audio" type="file" accept=".dat,.bin,.vp6"></div>
+</div>
+<button id="run" disabled>3개 파일 검사하기</button>
+<div id="status" class="status">파일 3개를 선택해줘.</div>
+</div>
+<section id="results" hidden>
+<div class="panel"><h2>2. 기본 구조</h2><div id="metrics" class="grid"></div></div>
+<div class="panel"><h2>3. 청크 검사 결과</h2><div class="scroll"><table><thead><tr><th>항목</th><th>원본 VP6</th><th>병합 VP6</th><th>오디오 DAT</th><th>판정</th></tr></thead><tbody id="checks"></tbody></table></div></div>
+<div class="panel"><h2>4. 프레임 / 오디오 데이터 비교</h2><div id="deep"></div></div>
+<div class="panel"><h2>5. 오프셋 샘플</h2><div class="scroll"><table><thead><tr><th>순번</th><th>원본 MV0F</th><th>병합 MV0F</th><th>이동량</th></tr></thead><tbody id="offsets"></tbody></table></div></div>
+<div class="panel"><h2>6. 검사 해석</h2><div id="notes"></div></div>
+</section>
+<p class="foot">주의: EA VP6 내부 프레임과 오디오 청크의 전체 규격을 완전히 역공학한 디코더는 아니야. 시그니처와 길이 필드를 이용한 구조 검사이며, 게임에서의 재생 성공까지 보증하지 않아. 파일을 수정하거나 재인코딩하지 않아.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const tags=["MVhd","MV0F","SCHl","GSTR","SCCl","SCDl","SCEl"];
+const enc=new TextEncoder();
+function findAll(b,tag){const t=enc.encode(tag),out=[];for(let i=0;i<=b.length-t.length;i++){let ok=true;for(let j=0;j<t.length;j++)if(b[i+j]!==t[j]){ok=false;break}if(ok)out.push(i)}return out}
+function u32(b,p){if(p<0||p+4>b.length)return null;return (b[p]|b[p+1]<<8|b[p+2]<<16|b[p+3]*0x1000000)>>>0}
+function hex(n){return "0x"+n.toString(16).toUpperCase().padStart(6,"0")}
+function chunkList(b,tag){return findAll(b,tag).map(p=>({p,size:u32(b,p+4)})).filter(x=>x.size!==null&&x.size>=8&&x.size<=b.length-x.p)}
+function frameList(b){return chunkList(b,"MV0F").filter(x=>x.size>=8&&x.p+x.size<=b.length)}
+function audioList(b){return chunkList(b,"SCDl").filter(x=>x.size>=8&&x.size<=b.length-x.p)}
+function sameRange(a,ap,b,bp,len){if(ap+len>a.length||bp+len>b.length)return false;for(let i=0;i<len;i++)if(a[ap+i]!==b[bp+i])return false;return true}
+function countTag(b,t){return findAll(b,t).length}
+function fmtSize(n){return n.toLocaleString("ko-KR")+" bytes"}
+function verdict(ok,label){return '<span class="'+(ok?'ok':'warn')+'">'+label+'</span>'}
+async function readFile(id){const f=$(id).files[0];return {name:f.name,size:f.size,data:new Uint8Array(await f.arrayBuffer())}}
+function metric(label,value){return '<div class="metric"><span>'+label+'</span><b>'+value+'</b></div>'}
+function row(a,b,c,d,e){return '<tr><td>'+a+'</td><td>'+b+'</td><td>'+c+'</td><td>'+d+'</td><td>'+e+'</td></tr>'}
+function chunkCompare(listA,listB,bytesA,bytesB){let compared=Math.min(listA.length,listB.length),same=0;for(let i=0;i<compared;i++){const x=listA[i],y=listB[i];if(x.size===y.size&&sameRange(bytesA,x.p,bytesB,y.p,x.size))same++}return {compared,same}}
+async function inspect(){
+$("run").disabled=true;$("status").textContent="파일을 읽고 청크를 분석하는 중이야…";
+try{
+const [o,m,a]=await Promise.all([readFile("original"),readFile("merged"),readFile("audio")]);
+const O=o.data,M=m.data,A=a.data;
+const of=frameList(O),mf=frameList(M),ad=audioList(A),md=audioList(M),od=audioList(O);
+const aud=chunkCompare(ad,md,A,M);
+const frame=chunkCompare(of,mf,O,M);
+const oh=O.length>=32?String.fromCharCode(...O.slice(8,12)):"";
+const mh=M.length>=32?String.fromCharCode(...M.slice(8,12)):"";
+const ow=O.length>=16?(O[12]|O[13]<<8):0,ohh=O.length>=16?(O[14]|O[15]<<8):0;
+const mw=M.length>=16?(M[12]|M[13]<<8):0,mhh=M.length>=16?(M[14]|M[15]<<8):0;
+$("results").hidden=false;
+$("metrics").innerHTML=metric("원본 VP6",fmtSize(o.size))+metric("병합 VP6",fmtSize(m.size))+metric("오디오 DAT",fmtSize(a.size))+metric("영상 프레임 후보",of.length+" → "+mf.length)+metric("SCDl 후보",ad.length+" → "+md.length)+metric("해상도",ow+"×"+ohh+" → "+mw+"×"+mhh);
+const tagsRows=tags.map(t=>row('<code>'+t+'</code>',countTag(O,t),countTag(M,t),countTag(A,t),t==="MV0F"?"프레임 후보":t==="SCDl"?"오디오 청크 후보":"시그니처 검색"));
+$("checks").innerHTML=tagsRows.join("");
+const deltaSamples=Math.min(15,of.length,mf.length);
+let offsets="";for(let i=0;i<deltaSamples;i++){const d=mf[i].p-of[i].p;offsets+=row(i+1,hex(of[i].p),hex(mf[i].p),(d>=0?"+":"")+hex(Math.abs(d)),d>=0?"<span class='ok'>이동 확인</span>":"<span class='warn'>역방향 이동</span>")}
+$("offsets").innerHTML=offsets||row("-","MV0F 없음","MV0F 없음","-","<span class='bad'>검사 불가</span>");
+const frameText=frame.compared?frame.same+"/"+frame.compared+"개 후보가 크기와 데이터까지 일치":"비교 가능한 프레임 후보 없음";
+const audioText=aud.compared?aud.same+"/"+aud.compared+"개 SCDl 후보가 크기와 데이터까지 일치":"비교 가능한 SCDl 후보 없음";
+const frameOK=of.length>0&&of.length===mf.length&&frame.same===frame.compared;
+const audioOK=ad.length>0&&aud.compared===ad.length&&aud.same===aud.compared;
+$("deep").innerHTML='<p><b>영상 후보 비교:</b> '+frameText+'</p><p><b>오디오 후보 비교:</b> '+audioText+'</p><p><b>병합 파일의 오디오 헤더:</b> SCHl '+countTag(M,"SCHl")+'회 / GSTR '+countTag(M,"GSTR")+'회 / SCCl '+countTag(M,"SCCl")+'회 / SCEl '+countTag(M,"SCEl")+'회</p><p><b>원본 영상과 병합본의 MV0F 수:</b> '+of.length+' / '+mf.length+'</p>';
+const d0=of.length&&mf.length?mf[0].p-of[0].p:null;
+$("notes").innerHTML='<p>'+verdict(frameOK,frameOK?"영상 프레임 후보가 순서대로 일치":"영상 프레임 비교에 추가 확인 필요")+' — '+frameText+'</p><p>'+verdict(audioOK,audioOK?"오디오 SCDl 후보가 DAT와 일치":"오디오 청크 비교에 추가 확인 필요")+' — '+audioText+'</p><p>첫 프레임 후보의 오프셋 차이: '+(d0===null?"계산 불가":(d0>=0?"+":"")+d0.toLocaleString("ko-KR")+" bytes")+'</p><p>첫 세부 청크의 일치만으로 파일 전체의 유효성이 증명되지는 않아. 특히 MV0F/SCDl 시그니처가 압축 페이로드 안에 우연히 나타날 수 있으므로 후보 수와 데이터 비교 결과를 함께 봐야 해.</p><p><b>권장:</b> 결과가 모두 일치해도 게임에 넣기 전 원본 백업을 유지하고, 병합본을 별도 파일명으로 시험 재생해.</p>';
+$("status").textContent="검사 완료: 파일은 변경하지 않았어.";
+}catch(e){$("status").textContent="검사 중 오류: "+e.message}
+finally{$("run").disabled=false}
+}
+["original","merged","audio"].forEach(id=>$(id).addEventListener("change",()=>{$("run").disabled=!("original".split("").length&&$("original").files.length&&$("merged").files.length&&$("audio").files.length);$("status").textContent="선택된 파일: "+["original","merged","audio"].filter(x=>$(x).files.length).length+"/3"}));
+$("run").addEventListener("click",inspect);
+</script></body></html>
