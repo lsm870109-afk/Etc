@@ -174,7 +174,7 @@ class App:
             outdir.mkdir(parents=True,exist_ok=True)
             bakdir.mkdir(parents=True,exist_ok=True)
         except OSError as e:
-            messagebox.showerror("저장 폴더 접근 오류",f"출력 폴더를 만들거나 쓸 수 없어.\\n\\n경로: {base}\\n오류: {e}\\n\\n문서 폴더 또는 직접 지정한 사용자 폴더를 선택해 줘.")
+            messagebox.showerror("저장 폴더 접근 오류",f"출력 폴더를 만들거나 쓸 수 없어.\n\n경로: {base}\n오류: {e}\n\n문서 폴더 또는 직접 지정한 사용자 폴더를 선택해 줘.")
             return
         report=[]
         self.log("="*55)
@@ -205,7 +205,7 @@ class App:
             self.log(f"보고서: {reportfile}")
         except OSError as e:
             self.log(f"[보고서 저장 오류] {e}")
-            messagebox.showwarning("일부 저장 오류",f"변환 파일은 처리했지만 보고서를 저장하지 못했어.\\n\\n{e}")
+            messagebox.showwarning("일부 저장 오류",f"변환 파일은 처리했지만 보고서를 저장하지 못했어.\n\n{e}")
         self.status.set("작업 완료")
         messagebox.showinfo("완료",f"{len(self.files)}개 파일 처리 완료. 원본은 수정하지 않았어.\n결과 폴더: {outdir}")
 
