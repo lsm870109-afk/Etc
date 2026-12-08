@@ -7,6 +7,13 @@ import hashlib, json
 APP = "NBA Live 06 UI 색상 변환기 V4"
 EXT = {".ebo", ".apt"}
 
+def default_output_dir():
+    """Use the user's Documents folder, never the process working directory."""
+    documents = Path.home() / "Documents"
+    if documents.is_dir():
+        return documents / "NBA06_UI_Color_Output"
+    return Path.home() / "NBA06_UI_Color_Output"
+
 def rgb_from_hex(s):
     s = s.strip().lstrip("#").replace(" ", "")
     if len(s) != 6:
@@ -107,7 +114,7 @@ class App:
         ttk.Label(cf,text="예: 빨강 #FF0000 → 검정 #222222 (밝기/그라데이션은 최대한 유지)").grid(row=2,column=0,columnspan=4,sticky="w",padx=4,pady=5)
 
         of = ttk.LabelFrame(root,text="저장 위치",padding=8); of.pack(fill="x",padx=12,pady=5)
-        self.out = tk.StringVar(value=str(Path.cwd()/"NBA06_UI_Color_Output"))
+        self.out = tk.StringVar(value=str(default_output_dir()))
         ttk.Entry(of,textvariable=self.out).pack(side="left",fill="x",expand=True)
         ttk.Button(of,text="폴더 선택",command=self.folder).pack(side="left",padx=6)
 
@@ -159,11 +166,16 @@ class App:
         except ValueError as e:
             messagebox.showerror("색상 입력 오류",str(e)); return
         base=Path(self.out.get()).expanduser()
+        if not base.is_absolute():
+            base=Path.home()/base
         outdir=base/"converted"; bakdir=base/"backup"
         try:
-            outdir.mkdir(parents=True,exist_ok=True); bakdir.mkdir(parents=True,exist_ok=True)
+            base.mkdir(parents=True,exist_ok=True)
+            outdir.mkdir(parents=True,exist_ok=True)
+            bakdir.mkdir(parents=True,exist_ok=True)
         except OSError as e:
-            messagebox.showerror("저장 오류",str(e)); return
+            messagebox.showerror("저장 폴더 접근 오류",f"출력 폴더를 만들거나 쓸 수 없어.\\n\\n경로: {base}\\n오류: {e}\\n\\n문서 폴더 또는 직접 지정한 사용자 폴더를 선택해 줘.")
+            return
         report=[]
         self.log("="*55)
         self.log(f"찾을 색상: {self.src.get()}  →  변경할 색상: {self.dst.get()}")
@@ -188,8 +200,12 @@ class App:
                 report.append({"source":str(srcpath),"error":str(e)})
                 self.log(f"[오류] {srcpath}: {e}")
         reportfile=base/"conversion_report.json"
-        reportfile.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-        self.log(f"보고서: {reportfile}")
+        try:
+            reportfile.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+            self.log(f"보고서: {reportfile}")
+        except OSError as e:
+            self.log(f"[보고서 저장 오류] {e}")
+            messagebox.showwarning("일부 저장 오류",f"변환 파일은 처리했지만 보고서를 저장하지 못했어.\\n\\n{e}")
         self.status.set("작업 완료")
         messagebox.showinfo("완료",f"{len(self.files)}개 파일 처리 완료. 원본은 수정하지 않았어.\n결과 폴더: {outdir}")
 
