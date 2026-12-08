@@ -1,257 +1,203 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 from pathlib import Path
-import json
-import hashlib
 from datetime import datetime
+import hashlib, json
 
-APP_TITLE = "NBA Live 06 UI 색상 변환기"
-SUPPORTED = {".ebo", ".apt"}
+APP = "NBA Live 06 UI 색상 변환기 V4"
+EXT = {".ebo", ".apt"}
 
+def rgb_from_hex(s):
+    s = s.strip().lstrip("#").replace(" ", "")
+    if len(s) != 6:
+        raise ValueError("HEX 색상은 #RRGGBB 형식이어야 합니다.")
+    try:
+        return tuple(int(s[i:i+2], 16) for i in (0, 2, 4))
+    except ValueError:
+        raise ValueError("HEX 색상은 0-9, A-F만 사용할 수 있습니다.")
 
-def sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def recolor_pixel(pixel, source, target, tolerance=0.22):
+    peak = max(pixel)
+    source_peak = max(source)
+    if peak == 0 or source_peak == 0:
+        return None
+    expected = tuple(c / source_peak for c in source)
+    actual = tuple(c / peak for c in pixel)
+    distance = sum((a-b)**2 for a,b in zip(actual, expected)) ** 0.5
+    if distance > tolerance:
+        return None
+    intensity = min(1.0, peak / source_peak)
+    return tuple(max(0, min(255, round(c * intensity))) for c in target)
 
-
-def convert_ebo(data: bytes, target_rgb):
-    """휴리스틱 BGRA 변환. 'Colour' 태그 이후 4바이트 정렬 후보만 검사."""
+def scan(data, source, target, mode, start=0):
     out = bytearray(data)
-    start = data.find(b"Colour")
-    if start < 0:
-        return out, [], "Colour 문자열을 찾지 못해 변환하지 않음"
+    hits = []
+    for i in range(start, len(data)-3, 4):
+        p = data[i:i+4]
+        if mode == "BGRA":
+            b,g,r,a = p
+            old_rgb = (r,g,b)
+        else:
+            r,g,b,a = p
+            old_rgb = (r,g,b)
+        if a == 0:
+            continue
+        new_rgb = recolor_pixel(old_rgb, source, target)
+        if new_rgb is None:
+            continue
+        nr,ng,nb = new_rgb
+        new = bytes((nb,ng,nr,a)) if mode == "BGRA" else bytes((nr,ng,nb,a))
+        if new != p:
+            out[i:i+4] = new
+            hits.append({"offset": i, "old": list(p), "new": list(new)})
+    return out, hits
 
-    start = (start + 3) & ~3
-    r, g, b = target_rgb
-    changes = []
-
-    for i in range(start, len(data) - 3, 4):
-        b0, g0, r0, a0 = data[i:i + 4]
-        if r0 > 100 and g0 < 60 and b0 < 60 and a0 > 0:
-            ratio = r0 / 255.0
-            new = bytes((round(b * ratio), round(g * ratio),
-                         round(r * ratio), a0))
-            old = bytes(data[i:i + 4])
-            if old != new:
-                out[i:i + 4] = new
-                changes.append({"offset": i, "old": list(old), "new": list(new)})
-    return out, changes, "BGRA 후보 변환"
-
-
-def convert_apt(data: bytes, target_rgb):
-    """휴리스틱 RGBA 변환. 4바이트 정렬 후보만 검사."""
-    out = bytearray(data)
-    r, g, b = target_rgb
-    changes = []
-
-    for i in range(0, len(data) - 3, 4):
-        r0, g0, b0, a0 = data[i:i + 4]
-        if r0 > 120 and g0 < 50 and b0 < 50 and a0 > 50:
-            ratio = r0 / 255.0
-            new = bytes((round(r * ratio), round(g * ratio),
-                         round(b * ratio), a0))
-            old = bytes(data[i:i + 4])
-            if old != new:
-                out[i:i + 4] = new
-                changes.append({"offset": i, "old": list(old), "new": list(new)})
-    return out, changes, "RGBA 후보 변환"
-
+def convert(path, data, source, target):
+    if path.suffix.lower() == ".ebo":
+        marker = data.find(b"Colour")
+        if marker < 0:
+            return bytearray(data), [], "Colour 마커 없음"
+        start = (marker + 6 + 3) & ~3
+        prefix = data[:start]
+        body, hits = scan(data[start:], source, target, "BGRA")
+        for h in hits:
+            h["offset"] += start
+        return bytearray(prefix) + body, hits, "Colour 이후 BGRA 후보"
+    result, hits = scan(data, source, target, "RGBA")
+    return result, hits, "전체 파일 RGBA 후보"
 
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title(f"{APP_TITLE} V3")
-        self.root.geometry("820x650")
-        self.root.minsize(700, 540)
+        root.title(APP)
+        root.geometry("850x690")
+        root.minsize(720, 580)
         self.files = []
-        self.report = []
-        self.output_dir = None
+        self.logbox = None
 
-        header = ttk.Frame(root, padding=12)
-        header.pack(fill="x")
-        ttk.Label(header, text=f"{APP_TITLE} V3",
-                  font=("맑은 고딕", 16, "bold")).pack(anchor="w")
-        ttk.Label(header, text="EBO/APT 파일을 직접 선택하고 변환 결과를 별도 폴더에 저장합니다.").pack(anchor="w", pady=(4, 0))
+        head = ttk.Frame(root, padding=12); head.pack(fill="x")
+        ttk.Label(head, text=APP, font=("맑은 고딕",16,"bold")).pack(anchor="w")
+        ttk.Label(head, text="찾을 색상과 변경할 색상을 각각 지정해.").pack(anchor="w")
 
-        bar = ttk.Frame(root, padding=(12, 4))
-        bar.pack(fill="x")
-        ttk.Button(bar, text="파일 불러오기", command=self.add_files).pack(side="left")
-        ttk.Button(bar, text="선택 제거", command=self.remove_selected).pack(side="left", padx=5)
+        bar = ttk.Frame(root, padding=8); bar.pack(fill="x")
+        ttk.Button(bar, text="파일 불러오기", command=self.add).pack(side="left")
+        ttk.Button(bar, text="선택 제거", command=self.remove).pack(side="left", padx=5)
         ttk.Button(bar, text="목록 비우기", command=self.clear).pack(side="left")
 
-        lf = ttk.LabelFrame(root, text="선택한 파일", padding=8)
-        lf.pack(fill="both", expand=True, padx=12, pady=7)
-        self.listbox = tk.Listbox(lf, selectmode=tk.EXTENDED)
-        self.listbox.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(lf, orient="vertical", command=self.listbox.yview)
-        sb.pack(side="right", fill="y")
-        self.listbox.configure(yscrollcommand=sb.set)
+        lf = ttk.LabelFrame(root, text="선택한 EBO / APT 파일", padding=8)
+        lf.pack(fill="both", expand=True, padx=12, pady=6)
+        self.lb = tk.Listbox(lf, selectmode=tk.EXTENDED)
+        self.lb.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(lf, command=self.lb.yview); sb.pack(side="right", fill="y")
+        self.lb.configure(yscrollcommand=sb.set)
 
-        cf = ttk.LabelFrame(root, text="변경할 색상", padding=10)
-        cf.pack(fill="x", padx=12, pady=5)
-        self.hex_var = tk.StringVar(value="#222222")
-        ttk.Label(cf, text="HEX").pack(side="left")
-        ttk.Entry(cf, textvariable=self.hex_var, width=12).pack(side="left", padx=8)
-        self.swatch = tk.Label(cf, text="       ", bg="#222222", relief="sunken")
-        self.swatch.pack(side="left")
-        ttk.Button(cf, text="색상 선택", command=self.pick_color).pack(side="left", padx=8)
+        cf = ttk.LabelFrame(root, text="색상 설정", padding=10); cf.pack(fill="x", padx=12, pady=5)
+        self.src = tk.StringVar(value="#FF0000")
+        self.dst = tk.StringVar(value="#222222")
+        self.src_swatch = tk.Label(cf, text="       ", bg="#FF0000", relief="sunken")
+        self.dst_swatch = tk.Label(cf, text="       ", bg="#222222", relief="sunken")
+        ttk.Label(cf, text="찾을 색상").grid(row=0,column=0,sticky="w",padx=4,pady=5)
+        ttk.Entry(cf,textvariable=self.src,width=12).grid(row=0,column=1,padx=4)
+        self.src_swatch.grid(row=0,column=2,padx=4)
+        ttk.Button(cf,text="색상 선택",command=lambda:self.pick("src")).grid(row=0,column=3,padx=5)
+        ttk.Label(cf, text="변경할 색상").grid(row=1,column=0,sticky="w",padx=4,pady=5)
+        ttk.Entry(cf,textvariable=self.dst,width=12).grid(row=1,column=1,padx=4)
+        self.dst_swatch.grid(row=1,column=2,padx=4)
+        ttk.Button(cf,text="색상 선택",command=lambda:self.pick("dst")).grid(row=1,column=3,padx=5)
+        ttk.Label(cf,text="예: 빨강 #FF0000 → 검정 #222222 (밝기/그라데이션은 최대한 유지)").grid(row=2,column=0,columnspan=4,sticky="w",padx=4,pady=5)
 
-        of = ttk.LabelFrame(root, text="저장 위치", padding=10)
-        of.pack(fill="x", padx=12, pady=5)
-        self.out_var = tk.StringVar(value=str(Path.cwd() / "NBA06_UI_Color_Output"))
-        ttk.Entry(of, textvariable=self.out_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(of, text="폴더 선택", command=self.pick_folder).pack(side="left", padx=8)
+        of = ttk.LabelFrame(root,text="저장 위치",padding=8); of.pack(fill="x",padx=12,pady=5)
+        self.out = tk.StringVar(value=str(Path.cwd()/"NBA06_UI_Color_Output"))
+        ttk.Entry(of,textvariable=self.out).pack(side="left",fill="x",expand=True)
+        ttk.Button(of,text="폴더 선택",command=self.folder).pack(side="left",padx=6)
 
-        note = ttk.Label(root, text="주의: 변환은 색상처럼 보이는 4바이트 패턴을 찾는 휴리스틱 방식입니다. 파일별 실제 포맷이 다를 수 있으니 게임 적용 전 백업본으로 테스트하세요.", wraplength=780)
-        note.pack(fill="x", padx=14, pady=5)
+        ttk.Label(root,text="주의: EBO/APT 내부 구조를 완전히 해석한 것은 아니며 BGRA/RGBA 후보 검색 방식이야. 원본은 건드리지 않고 결과와 백업을 별도 저장해.",wraplength=810).pack(fill="x",padx=14,pady=5)
+        actions=ttk.Frame(root,padding=10); actions.pack(fill="x")
+        ttk.Button(actions,text="변환 실행",command=self.run).pack(side="left")
+        ttk.Button(actions,text="로그 저장",command=self.save_log).pack(side="left",padx=6)
+        self.status=tk.StringVar(value="파일을 불러와 주세요.")
+        ttk.Label(actions,textvariable=self.status).pack(side="right")
+        logf=ttk.LabelFrame(root,text="작업 로그",padding=8); logf.pack(fill="both",expand=True,padx=12,pady=(0,12))
+        self.logbox=tk.Text(logf,height=8,wrap="word",state="disabled"); self.logbox.pack(fill="both",expand=True)
 
-        actions = ttk.Frame(root, padding=12)
-        actions.pack(fill="x")
-        ttk.Button(actions, text="변환 실행", command=self.run).pack(side="left")
-        ttk.Button(actions, text="로그 저장", command=self.save_log).pack(side="left", padx=6)
-        self.status = tk.StringVar(value="파일을 불러와 주세요.")
-        ttk.Label(actions, textvariable=self.status).pack(side="right")
+    def log(self,s):
+        self.logbox.configure(state="normal"); self.logbox.insert("end",s+"\n")
+        self.logbox.see("end"); self.logbox.configure(state="disabled"); self.root.update_idletasks()
 
-        logf = ttk.LabelFrame(root, text="작업 로그", padding=8)
-        logf.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self.logbox = tk.Text(logf, height=8, wrap="word", state="disabled")
-        self.logbox.pack(fill="both", expand=True)
-
-    def log(self, text):
-        self.logbox.configure(state="normal")
-        self.logbox.insert("end", text + "\n")
-        self.logbox.see("end")
-        self.logbox.configure(state="disabled")
-        self.root.update_idletasks()
-
-    def add_files(self):
-        names = filedialog.askopenfilenames(
-            title="EBO / APT 파일 선택",
-            filetypes=[("NBA Live 06 UI 파일", "*.ebo *.apt"),
-                       ("EBO 파일", "*.ebo"), ("APT 파일", "*.apt"),
-                       ("모든 파일", "*.*")]
-        )
-        for name in names:
-            p = Path(name)
-            if p.suffix.lower() not in SUPPORTED:
-                continue
-            if p not in self.files:
-                self.files.append(p)
-                self.listbox.insert("end", str(p))
+    def add(self):
+        names=filedialog.askopenfilenames(title="EBO / APT 파일 선택",filetypes=[("EBO/APT","*.ebo *.apt"),("모든 파일","*.*")])
+        for n in names:
+            p=Path(n)
+            if p.suffix.lower() in EXT and p not in self.files:
+                self.files.append(p); self.lb.insert("end",str(p))
         self.status.set(f"{len(self.files)}개 파일 선택됨")
 
-    def remove_selected(self):
-        indices = list(self.listbox.curselection())
-        for idx in reversed(indices):
-            self.listbox.delete(idx)
-            del self.files[idx]
+    def remove(self):
+        for i in reversed(self.lb.curselection()):
+            self.lb.delete(i); del self.files[i]
         self.status.set(f"{len(self.files)}개 파일 선택됨")
 
     def clear(self):
-        self.files.clear()
-        self.listbox.delete(0, "end")
-        self.status.set("목록이 비었습니다.")
+        self.files.clear(); self.lb.delete(0,"end"); self.status.set("목록 비움")
 
-    def pick_color(self):
-        chosen = colorchooser.askcolor(color=self.hex_var.get(), title="변경할 색상")
+    def pick(self,which):
+        var=self.src if which=="src" else self.dst
+        swatch=self.src_swatch if which=="src" else self.dst_swatch
+        chosen=colorchooser.askcolor(color=var.get(),title="색상 선택")
         if chosen and chosen[1]:
-            self.hex_var.set(chosen[1].upper())
-            self.swatch.configure(bg=chosen[1])
+            var.set(chosen[1].upper()); swatch.configure(bg=chosen[1])
 
-    def pick_folder(self):
-        folder = filedialog.askdirectory(title="결과 저장 폴더")
-        if folder:
-            self.out_var.set(folder)
-
-    def get_rgb(self):
-        value = self.hex_var.get().strip().replace("#", "")
-        if len(value) != 6:
-            raise ValueError("색상은 #RRGGBB 형식으로 입력해 주세요.")
-        try:
-            return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
-        except ValueError:
-            raise ValueError("HEX 색상은 0-9, A-F만 사용할 수 있습니다.")
+    def folder(self):
+        p=filedialog.askdirectory(title="결과 폴더 선택")
+        if p: self.out.set(p)
 
     def run(self):
         if not self.files:
-            messagebox.showwarning("파일 없음", "먼저 파일을 불러와 주세요.")
-            return
+            messagebox.showwarning("파일 없음","먼저 EBO 또는 APT 파일을 불러와 주세요."); return
         try:
-            target = self.get_rgb()
-        except ValueError as exc:
-            messagebox.showerror("색상 오류", str(exc))
-            return
-
-        base = Path(self.out_var.get()).expanduser()
-        converted_dir = base / "converted"
-        backup_dir = base / "backup"
-        converted_dir.mkdir(parents=True, exist_ok=True)
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        self.report = []
-        self.log("=" * 60)
-        self.log(f"변환 시작: #{self.hex_var.get().strip().lstrip('#').upper()}")
-
-        for source in self.files:
+            source=rgb_from_hex(self.src.get()); target=rgb_from_hex(self.dst.get())
+        except ValueError as e:
+            messagebox.showerror("색상 입력 오류",str(e)); return
+        base=Path(self.out.get()).expanduser()
+        outdir=base/"converted"; bakdir=base/"backup"
+        try:
+            outdir.mkdir(parents=True,exist_ok=True); bakdir.mkdir(parents=True,exist_ok=True)
+        except OSError as e:
+            messagebox.showerror("저장 오류",str(e)); return
+        report=[]
+        self.log("="*55)
+        self.log(f"찾을 색상: {self.src.get()}  →  변경할 색상: {self.dst.get()}")
+        for srcpath in self.files:
             try:
-                original = source.read_bytes()
-                if source.suffix.lower() == ".ebo":
-                    converted, changes, method = convert_ebo(original, target)
-                else:
-                    converted, changes, method = convert_apt(original, target)
-
-                backup_path = backup_dir / (source.name + ".bak")
-                output_path = converted_dir / source.name
-
-                # 원본이 결과 폴더 안에 있더라도 원본 경로는 쓰지 않는다.
-                if backup_path.exists():
-                    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                    backup_path = backup_dir / f"{source.name}.{stamp}.bak"
-                if output_path.exists():
-                    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                    output_path = converted_dir / f"{source.stem}_{stamp}{source.suffix}"
-
-                backup_path.write_bytes(original)
-                output_path.write_bytes(converted)
-
-                entry = {
-                    "source": str(source),
-                    "output": str(output_path),
-                    "backup": str(backup_path),
-                    "format_assumption": "BGRA" if source.suffix.lower() == ".ebo" else "RGBA",
-                    "method": method,
-                    "size_before": len(original),
-                    "size_after": len(converted),
-                    "sha256_before": sha256(original),
-                    "sha256_after": sha256(converted),
-                    "changed_pixels": len(changes),
-                    "changed_offsets": changes
-                }
-                self.report.append(entry)
-                self.log(f"[완료] {source.name}: {len(changes):,}개 후보 변경")
-                self.log(f"       결과: {output_path}")
-                self.log(f"       백업: {backup_path}")
-                if not changes:
-                    self.log("       변경된 후보가 없습니다.")
-            except Exception as exc:
-                self.log(f"[오류] {source}: {exc}")
-                self.report.append({"source": str(source), "error": str(exc)})
-
-        report_path = base / "conversion_report.json"
-        report_path.write_text(json.dumps(self.report, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.log(f"보고서 저장: {report_path}")
+                original=srcpath.read_bytes()
+                result,hits,method=convert(srcpath,original,source,target)
+                stamp=datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                backup=bakdir/f"{srcpath.name}.{stamp}.bak"
+                output=outdir/srcpath.name
+                if output.exists(): output=outdir/f"{srcpath.stem}_{stamp}{srcpath.suffix}"
+                backup.write_bytes(original); output.write_bytes(result)
+                entry={"source":str(srcpath),"output":str(output),"backup":str(backup),
+                       "source_color":self.src.get(),"target_color":self.dst.get(),
+                       "method":method,"changed_count":len(hits),
+                       "size":len(original),"sha256_before":hashlib.sha256(original).hexdigest(),
+                       "sha256_after":hashlib.sha256(result).hexdigest(),"changes":hits}
+                report.append(entry)
+                self.log(f"[완료] {srcpath.name}: {len(hits)}개 후보 변경 / {method}")
+                self.log(f"결과: {output}")
+            except Exception as e:
+                report.append({"source":str(srcpath),"error":str(e)})
+                self.log(f"[오류] {srcpath}: {e}")
+        reportfile=base/"conversion_report.json"
+        reportfile.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+        self.log(f"보고서: {reportfile}")
         self.status.set("작업 완료")
-        messagebox.showinfo("완료", f"{len(self.files)}개 파일 처리 완료.\n원본은 수정하지 않았습니다.\n결과: {converted_dir}")
+        messagebox.showinfo("완료",f"{len(self.files)}개 파일 처리 완료. 원본은 수정하지 않았어.\n결과 폴더: {outdir}")
 
     def save_log(self):
-        target = filedialog.asksaveasfilename(
-            title="로그 저장", defaultextension=".txt",
-            filetypes=[("텍스트 파일", "*.txt")]
-        )
-        if target:
-            Path(target).write_text(self.logbox.get("1.0", "end-1c"), encoding="utf-8")
-            messagebox.showinfo("저장 완료", "로그를 저장했습니다.")
+        p=filedialog.asksaveasfilename(defaultextension=".txt",filetypes=[("텍스트","*.txt")])
+        if p:
+            Path(p).write_text(self.logbox.get("1.0","end-1c"),encoding="utf-8")
+            messagebox.showinfo("저장","로그 저장 완료")
 
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+if __name__=="__main__":
+    root=tk.Tk(); App(root); root.mainloop()
